@@ -893,8 +893,6 @@ def diagnostico_anova(modelo, figsize=(14, 10)):
         levene_p = stats.levene(*grupos)[1]
         print(f"Test de Levene (Homocedasticidad): p-valor = {levene_p:.4f}")
 
-prediccion_anova(fit_insecticidas, func="log", figsize=(12, 5))
-
 def ancova_selection(mod, metrica, datos):
 
     """
