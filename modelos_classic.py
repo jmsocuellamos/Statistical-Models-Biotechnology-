@@ -1070,6 +1070,7 @@ def prediccion_anova(modelo, func=None, figsize=None):
 
 
 
+
 def estandarizar(df, lista_variables):
   """
   Estandariza las variables en el dataframe df, detalladas en la lista lista_variables.
