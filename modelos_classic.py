@@ -932,16 +932,18 @@ def ancova_selection(mod, metrica, datos):
 
     return mod[pos]
 
-def prediccion_anova(modelo, func=None, figsize=(10, 6)):
+def prediccion_anova(modelo, func=None, figsize=None):
     """
-    Modificación de la función de predicción para modelos ANOVA.
-    Muestra un diagrama de cajas (boxplot) y los puntos (stripplot) para cada grupo.
-    Si func=None, representa los datos directamente en la escala del modelo (ej. transformada).
+    Muestra la distribución de las observaciones por grupo en un único lienzo.
+    - Si func es None: Muestra 1 solo gráfico con la escala del modelo.
+    - Si func no es None: Muestra 2 gráficos lado a lado (1 fila, 2 columnas).
+      A la izquierda la escala del modelo, a la derecha la escala original.
     """
     import pandas as pd
     import numpy as np
     import matplotlib.pyplot as plt
     import seaborn as sns
+    import sys
 
     # Obtenemos los datos originales del modelo
     df = modelo.model.data.frame.copy()
@@ -975,50 +977,96 @@ def prediccion_anova(modelo, func=None, figsize=(10, 6)):
     else:
         eje_x = factores[0]
 
-    # Aplicamos la transformación inversa si se solicita
-    if func == 'log':
-        df['valor_grafico'] = np.exp(df[target]) - 1
-        titulo_escala = "Escala Original (Inversa de Logaritmo)"
-    elif func == 'inv_sqrt':
-        df['valor_grafico'] = 1 / (df[target]**2)
-        titulo_escala = "Escala Original (Inversa de 1/sqrt)"
-    else:
-        # Si no se especifica transformación inversa, se grafica en la escala del modelo (transformada)
-        df['valor_grafico'] = df[target]
-        titulo_escala = f"Escala del Modelo ({target})"
-
-    # Generamos la visualización
-    fig, ax = plt.subplots(figsize=figsize)
+    # Preparamos los datos según la transformación
+    df['escala_modelo'] = df[target]
     
-    # Diagrama de cajas por grupo
+    tiene_transformacion = func is not null and func is not None
+    
+    if tiene_transformacion:
+        if func == 'log':
+            df['escala_original'] = np.exp(df[target]) - 1
+            titulo_original = "Escala Original (Inversa de Logaritmo)"
+        elif func == 'inv_sqrt':
+            df['escala_original'] = 1 / (df[target]**2)
+            titulo_original = "Escala Original (Inversa de 1/sqrt)"
+        else:
+            df['escala_original'] = df[target]
+            titulo_original = f"Escala Original ({target})"
+
+    # Determinamos la estructura de los subplots
+    if tiene_transformacion:
+        default_figsize = (14, 6) if figsize is None else figsize
+        fig, axes = plt.subplots(1, 2, figsize=default_figsize)
+        ax_list = axes
+    else:
+        default_figsize = (8, 6) if figsize is None else figsize
+        fig, ax = plt.subplots(figsize=default_figsize)
+        ax_list = [ax]
+
+    # 1. Graficar escala del modelo (Siempre se muestra a la izquierda o como gráfico único)
+    ax_modelo = ax_list[0]
     sns.boxplot(
         data=df, 
         x=eje_x, 
-        y='valor_grafico', 
-        ax=ax, 
+        y='escala_modelo', 
+        ax=ax_modelo, 
         palette='Pastel1', 
+        hue=eje_x,
+        legend=False,
         showfliers=False
     )
-    
-    # Diagrama de puntos superpuesto para ver la distribución real de los datos
     sns.stripplot(
         data=df, 
         x=eje_x, 
-        y='valor_grafico', 
-        ax=ax, 
+        y='escala_modelo', 
+        ax=ax_modelo, 
         color='black', 
         alpha=0.6, 
         size=6, 
         jitter=0.2
     )
+    ax_modelo.set_title(f'Escala del Modelo ({target})', fontsize=12, pad=10)
+    ax_modelo.set_xlabel('Grupos / Factores', fontsize=10)
+    ax_modelo.set_ylabel(target, fontsize=10)
+    ax_modelo.set_xticklabels(ax_modelo.get_xticklabels(), rotation=45, ha='right')
+    ax_modelo.grid(True, linestyle='--', alpha=0.5, axis='y')
 
-    ax.set_title(f'Distribución de observaciones por Grupo\n({titulo_escala})', fontsize=14, pad=15)
-    ax.set_xlabel('Grupos / Factores', fontsize=12)
-    ax.set_ylabel(target if func is None else 'Valor Escala Original', fontsize=12)
-    plt.xticks(rotation=45, ha='right')
-    plt.grid(True, linestyle='--', alpha=0.5, axis='y')
+    # 2. Graficar escala original si corresponde (Gráfico de la derecha)
+    if tiene_transformacion:
+        ax_original = ax_list[1]
+        sns.boxplot(
+            data=df, 
+            x=eje_x, 
+            y='escala_original', 
+            ax=ax_original, 
+            palette='Pastel2', 
+            hue=eje_x,
+            legend=False,
+            showfliers=False
+        )
+        sns.stripplot(
+            data=df, 
+            x=eje_x, 
+            y='escala_original', 
+            ax=ax_original, 
+            color='black', 
+            alpha=0.6, 
+            size=6, 
+            jitter=0.2
+        )
+        ax_original.set_title(titulo_original, fontsize=12, pad=10)
+        ax_original.set_xlabel('Grupos / Factores', fontsize=10)
+        ax_original.set_ylabel('Valor Escala Original', fontsize=10)
+        ax_original.set_xticklabels(ax_original.get_xticklabels(), rotation=45, ha='right')
+        ax_original.grid(True, linestyle='--', alpha=0.5, axis='y')
+        
+        fig.suptitle('Análisis de Predicciones por Grupo', fontsize=14, y=1.02)
+    else:
+        ax_modelo.set_title(f'Distribución de observaciones por Grupo\nEscala del Modelo ({target})', fontsize=13, pad=15)
+
     plt.tight_layout()
     plt.show()
+
 
 
 
