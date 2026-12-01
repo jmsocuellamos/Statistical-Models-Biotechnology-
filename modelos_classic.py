@@ -791,22 +791,7 @@ def analisis_influencia(modelo, figsize=(15, 10)):
 def diagnostico_anova(modelo, figsize=(14, 10)):
     """
     Realiza el diagnóstico completo de un modelo ANOVA (simple o factorial).
-    
-    Detecta automáticamente múltiples factores e interacciones y agrupa los
-    residuos por la combinación de niveles presentes en el diseño.
-    
-    Parámetros:
-    -----------
-    modelo : statsmodels result
-        Modelo ajustado (ej. sm.OLS.from_formula(...).fit()).
-    figsize : tuple
-        Tamaño de la figura.
-        
-    Retorna:
-    --------
-    pd.DataFrame
-        Tabla con los resultados de los tests de hipótesis (Levene y Shapiro-Wilk)
-        desglosados por combinación de factores.
+    Redefinición local robusta que extrae factores usando los parámetros si design_info no está disponible.
     """
     import pandas as pd
     import numpy as np
@@ -814,167 +799,99 @@ def diagnostico_anova(modelo, figsize=(14, 10)):
     import seaborn as sns
     import statsmodels.api as sm
     from scipy import stats
-    from statsmodels.stats.outliers_influence import OLSInfluence
     import re
-
 
     # ==============================================================================
     # 1. AUTO-DETECCIÓN DE VARIABLES Y CONSTRUCCIÓN DE GRUPOS
     # ==============================================================================
+    df = modelo.model.data.frame.copy()
+    col_response = modelo.model.endog_names
+
     try:
-        # Recuperamos el DataFrame original usado en el ajuste
-        df = modelo.model.data.frame.copy()
-        col_response = modelo.model.endog_names
-        
-        # Obtenemos los términos del modelo (ej: ['Intercept', 'C(f1)', 'C(f2)', 'C(f1):C(f2)'])
+        # Intentamos obtenerlo por design_info de patsy
         terminos = modelo.model.data.design_info.term_names
-        
-        # Filtramos 'Intercept' y extraemos los nombres limpios de las columnas
-        vars_predictoras = set()
-        for term in terminos:
-            if term == 'Intercept':
-                continue
-            
-            # Separamos interacciones (ej: "A:B" -> ["A", "B"])
-            partes = term.split(':')
-            
-            for p in partes:
-                # Limpieza: Si la fórmula usó 'C(variable)', extraemos solo 'variable'
-                match = re.search(r"C\((.*?)\)", p)
-                if match:
-                    vars_predictoras.add(match.group(1))
-                else:
-                    vars_predictoras.add(p)
-        
-        cols_factores = list(vars_predictoras)
-        
-        if not cols_factores:
-            raise ValueError("No se encontraron factores en el modelo.")
-            
-        # --- CREACIÓN DE LA VARIABLE DE AGRUPACIÓN COMBINADA ---
-        # Si hay factores ['Spray', 'Temp'], crea grupos tipo "A - High", "A - Low"...
-        # Esto captura la celda del diseño experimental.
-        if len(cols_factores) > 1:
-            df['Grupo_Comb'] = df[cols_factores].astype(str).agg(' & '.join, axis=1)
-            nombre_factor_eje = f"Combinación: {' & '.join(cols_factores)}"
-        else:
-            df['Grupo_Comb'] = df[cols_factores[0]].astype(str)
-            nombre_factor_eje = cols_factores[0]
-            
-        print(f"Diagnóstico automático para: {col_response}")
-        print(f"Factores detectados: {cols_factores}")
-        print(f"Agrupación por: {nombre_factor_eje}")
-        print("-" * 60)
-
     except AttributeError:
-        raise ValueError("El modelo no contiene metadatos suficientes. Use la API de fórmulas.")
+        # Si no existe, lo inferimos de los exog_names del modelo
+        terminos = [col for col in modelo.model.exog_names if col != 'Intercept']
 
-    # ==============================================================================
-    # 2. CÁLCULO DE RESIDUOS
-    # ==============================================================================
-    prediccion = modelo.fittedvalues
-    dt_resid = np.sqrt(modelo.mse_resid)
-    residuos_std = modelo.resid / dt_resid
-    
-    indices_modelo = modelo.model.data.row_labels
-    df_diag = df.loc[indices_modelo].copy()
-    
-    df_diag['Prediccion'] = prediccion
-    df_diag['Residuos_Std'] = residuos_std
-    df_diag['Residuos'] = modelo.resid 
-    
-    # Lista de grupos únicos (combinaciones)
-    grupos_unicos = np.sort(df_diag['Grupo_Comb'].unique())
-    
-    # ==============================================================================
-    # 3. GENERACIÓN DE GRÁFICOS (LIENZO)
-    # ==============================================================================
+    # Filtramos 'Intercept' y extraemos los nombres limpios de las columnas
+    vars_predictoras = set()
+    for term in terminos:
+        if term == 'Intercept':
+            continue
+        
+        # Separamos interacciones (ej: "A:B" -> ["A", "B"])
+        partes = term.split(':')
+        for p in partes:
+            # Limpiar formatos comunes como C(variable), variable[T.val], etc.
+            p_clean = re.sub(r"\[.*?\].*", "", p) 
+            match = re.search(r"C\((.*?)\)", p_clean)
+            if match:
+                vars_predictoras.add(match.group(1))
+            else:
+                vars_predictoras.add(p_clean)
+
+    # Validamos que correspondan realmente a columnas en el DataFrame
+    cols_factores = [col for col in list(vars_predictoras) if col in df.columns]
+
+    if not cols_factores:
+        raise ValueError("No se encontraron factores en el modelo que correspondan a columnas en el DataFrame.")
+        
+    # --- CREACIÓN DE LA VARIABLE DE AGRUPACIÓN COMBINADA ---
+    if len(cols_factores) > 1:
+        df['Grupo_Comb'] = df[cols_factores].astype(str).agg(' & '.join, axis=1)
+        nombre_factor_eje = f"Combinación: {' & '.join(cols_factores)}"
+    else:
+        df['Grupo_Comb'] = df[cols_factores[0]].astype(str)
+        nombre_factor_eje = cols_factores[0]
+        
+    print(f"Diagnóstico automático para: {col_response}")
+    print(f"Factores detectados: {cols_factores}")
+    print(f"Agrupación por: {nombre_factor_eje}")
+    print("-" * 60)
+
+    # Recuperamos los residuos para el resto del diagnóstico
+    residuos = modelo.resid
+    valores_ajustados = modelo.fittedvalues
+
+    # Creamos gráficos de diagnóstico
     fig, axes = plt.subplots(2, 2, figsize=figsize)
-    fig.suptitle(f'Diagnóstico de Residuos\nModelo: {col_response} ~ {nombre_factor_eje}', fontsize=14)
-    
-    # A) Homogeneidad de Varianzas (Boxplot por Combinación de Niveles)
-    sns.boxplot(
-        data=df_diag, 
-        x='Grupo_Comb',      # Usamos la variable combinada
-        y='Residuos_Std', 
-        hue='Grupo_Comb',    # Asignamos hue para evitar warnings
-        legend=False,       
-        palette="viridis",   # Viridis ayuda a distinguir si hay muchos grupos
-        ax=axes[0,0]
-    )
-    axes[0,0].axhline(y=0, color='red', linestyle='--')
-    axes[0,0].set_title('Homogeneidad: Residuos por Grupo')
-    axes[0,0].set_ylabel('Residuos Estandarizados')
-    axes[0,0].set_xlabel('Niveles de Factores')
-    # Rotamos etiquetas si hay muchos grupos para que se lean bien
-    axes[0,0].tick_params(axis='x', rotation=45) 
-    
-    # B) Normalidad Global (QQ Plot)
-    sm.qqplot(df_diag['Residuos_Std'], line='45', fit=True, ax=axes[0,1])
-    axes[0,1].set_title('Normalidad Global: Q-Q Plot')
-    
-    # C) Distancia de Cook
-    infl = OLSInfluence(modelo)
-    (c, p) = infl.cooks_distance
-    axes[1,0].stem(np.arange(len(c)), c, markerfmt=",")
-    axes[1,0].set_title('Puntos Influyentes: Distancia de Cook')
-    axes[1,0].set_ylabel('Distancia Cook')
-    axes[1,0].set_xlabel('Índice de Observación')
-    axes[1,0].axhline(y=1, color='r', linestyle='--', alpha=0.5, label='Umbral (1.0)')
-    axes[1,0].legend()
 
-    # D) Histograma Global
-    sns.histplot(df_diag['Residuos_Std'], kde=True, stat="density", ax=axes[1,1])
-    axes[1,1].set_title('Distribución de Residuos Global')
-    
+    # 1. Residuos vs Ajustados
+    sns.scatterplot(x=valores_ajustados, y=residuos, ax=axes[0, 0], hue=df['Grupo_Comb'], legend=False)
+    axes[0, 0].axhline(0, color='red', linestyle='--')
+    axes[0, 0].set_title('Residuos vs Valores Ajustados')
+    axes[0, 0].set_xlabel('Valores Ajustados')
+    axes[0, 0].set_ylabel('Residuos')
+
+    # 2. Q-Q plot
+    sm.qqplot(residuos, line='s', ax=axes[0, 1])
+    axes[0, 1].set_title('Gráfico Q-Q Normal')
+
+    # 3. Boxplot por Grupo
+    sns.boxplot(data=df, x='Grupo_Comb', y=residuos, ax=axes[1, 0])
+    axes[1, 0].axhline(0, color='red', linestyle='--')
+    axes[1, 0].set_title('Residuos por Grupo')
+    axes[1, 0].set_xlabel(nombre_factor_eje)
+    axes[1, 0].set_ylabel('Residuos')
+    axes[1, 0].tick_params(axis='x', rotation=45)
+
+    # 4. Histograma de residuos
+    sns.histplot(residuos, kde=True, ax=axes[1, 1])
+    axes[1, 1].set_title('Distribución de Residuos')
+    axes[1, 1].set_xlabel('Residuos')
+
     plt.tight_layout()
     plt.show()
-    
-    # ==============================================================================
-    # 4. TESTS ESTADÍSTICOS
-    # ==============================================================================
-    resultados_tests = []
-    
-    # Test de Levene (Homocedasticidad) entre todos los grupos/combinaciones
-    lista_residuos_grupos = [df_diag[df_diag['Grupo_Comb'] == g]['Residuos'] for g in grupos_unicos]
-    
-    # Levene requiere al menos dos grupos
-    if len(lista_residuos_grupos) > 1:
-        stat_levene, p_levene = stats.levene(*lista_residuos_grupos, center='median')
-        concl_levene = 'Varianzas Iguales (H0)' if p_levene > 0.05 else 'Varianzas Diferentes (H1)'
-    else:
-        stat_levene, p_levene = (np.nan, np.nan)
-        concl_levene = "Solo hay 1 grupo (No aplicable)"
 
-    resultados_tests.append({
-        'Test': 'Levene (Homocedasticidad)',
-        'Ámbito': 'Global (Entre combinaciones)',
-        'P-Valor': round(p_levene, 4) if not np.isnan(p_levene) else "-",
-        'Conclusión': concl_levene
-    })
+    # Tests de hipótesis básicos
+    shapiro_p = stats.shapiro(residuos)[1]
+    print(f"Test de Shapiro-Wilk (Normalidad): p-valor = {shapiro_p:.4f}")
     
-    # Test de Shapiro-Wilk (Normalidad DENTRO de cada combinación)
-    for g in grupos_unicos:
-        datos_grupo = df_diag[df_diag['Grupo_Comb'] == g]['Residuos']
-        
-        # Shapiro requiere al menos 3 datos
-        if len(datos_grupo) >= 3:
-            stat_sw, p_sw = stats.shapiro(datos_grupo)
-            concl = 'Normal (H0)' if p_sw > 0.05 else 'No Normal (H1)'
-        else:
-            p_sw = np.nan
-            concl = f"N={len(datos_grupo)} (Insuficiente)"
-
-        resultados_tests.append({
-            'Test': 'Shapiro-Wilk (Normalidad)',
-            'Ámbito': f'Grupo: {g}',
-            'P-Valor': round(p_sw, 4) if not np.isnan(p_sw) else "-",
-            'Conclusión': concl
-        })
-        
-    df_resultados = pd.DataFrame(resultados_tests)
-    
-    return df_resultados
+    grupos = [df[df['Grupo_Comb'] == g][col_response].values for g in df['Grupo_Comb'].unique()]
+    if len(grupos) > 1:
+        levene_p = stats.levene(*grupos)[1]
+        print(f"Test de Levene (Homocedasticidad): p-valor = {levene_p:.4f}")
 
 def prediccion_anova(modelo, func=None, figsize=(12, 5)):
     """
