@@ -940,36 +940,26 @@ def prediccion_anova(modelo, func=None, figsize=(10, 6)):
     import matplotlib.pyplot as plt
     import seaborn as sns
 
-    # Extraemos el dataframe original a partir del modelo
     df = modelo.model.data.frame.copy()
-    
-    # Intentamos obtener los factores usando design_info, si no, los extraemos de las variables explicativas
     try:
         factores = list(modelo.model.data.design_info.term_names)
         if 'Intercept' in factores:
             factores.remove('Intercept')
     except AttributeError:
-        # Alternativa robusta si design_info no está disponible
         exog_names = modelo.model.exog_names
         factores = []
         for name in exog_names:
             if name == 'Intercept':
                 continue
-            # Extraer el nombre de la variable categórica eliminando el indicador de nivel [T.nivel]
             base_name = name.split('[')[0]
             if base_name not in factores:
                 factores.append(base_name)
 
     target = modelo.model.endog_names
 
-    # Si hay un solo factor primario para graficar
     if len(factores) >= 1:
         factor_principal = factores[0]
-        
-        # Agrupamos por el factor principal para obtener las medias predichas del modelo
         df['fitted'] = modelo.fittedvalues
-        
-        # Si el modelo tiene una transformación aplicada (ej. log o inversa de raíz cuadrada)
         if func == 'log':
             df['pred_back'] = np.exp(df['fitted']) - 1
         elif func == 'inv_sqrt':
@@ -977,7 +967,6 @@ def prediccion_anova(modelo, func=None, figsize=(10, 6)):
         else:
             df['pred_back'] = df['fitted']
 
-        # Graficamos las predicciones retro-transformadas
         fig, ax = plt.subplots(figsize=figsize)
         sns.pointplot(data=df, x=factor_principal, y='pred_back', errorbar=None, markers='D', linestyles='--', ax=ax)
         sns.stripplot(data=df, x=factor_principal, y=target.replace('lcount', 'count').replace('tr_tiempo', 'tiempo'), alpha=0.5, jitter=0.2, ax=ax)
@@ -985,7 +974,7 @@ def prediccion_anova(modelo, func=None, figsize=(10, 6)):
         ax.set_ylabel('Escala Original')
         plt.show()
     else:
-        print("No se encontraron factores válidos para graficar.")
+        print("No se encontraron factores para graficar.")
 
 
 
