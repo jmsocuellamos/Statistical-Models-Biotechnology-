@@ -788,111 +788,6 @@ def analisis_influencia(modelo, figsize=(15, 10)):
     
     return df_relevantes
 
-def diagnostico_anova(modelo, figsize=(14, 10)):
-    """
-    Realiza el diagnóstico completo de un modelo ANOVA (simple o factorial).
-    Redefinición local robusta que extrae factores usando los parámetros si design_info no está disponible.
-    """
-    import pandas as pd
-    import numpy as np
-    import matplotlib.pyplot as plt
-    import seaborn as sns
-    import statsmodels.api as sm
-    from scipy import stats
-    import re
-
-    # ==============================================================================
-    # 1. AUTO-DETECCIÓN DE VARIABLES Y CONSTRUCCIÓN DE GRUPOS
-    # ==============================================================================
-    df = modelo.model.data.frame.copy()
-    col_response = modelo.model.endog_names
-
-    try:
-        # Intentamos obtenerlo por design_info de patsy
-        terminos = modelo.model.data.design_info.term_names
-    except AttributeError:
-        # Si no existe, lo inferimos de los exog_names del modelo
-        terminos = [col for col in modelo.model.exog_names if col != 'Intercept']
-
-    # Filtramos 'Intercept' y extraemos los nombres limpios de las columnas
-    vars_predictoras = set()
-    for term in terminos:
-        if term == 'Intercept':
-            continue
-        
-        # Separamos interacciones (ej: "A:B" -> ["A", "B"])
-        partes = term.split(':')
-        for p in partes:
-            # Limpiar formatos comunes como C(variable), variable[T.val], etc.
-            p_clean = re.sub(r"\[.*?\].*", "", p) 
-            match = re.search(r"C\((.*?)\)", p_clean)
-            if match:
-                vars_predictoras.add(match.group(1))
-            else:
-                vars_predictoras.add(p_clean)
-
-    # Validamos que correspondan realmente a columnas en el DataFrame
-    cols_factores = [col for col in list(vars_predictoras) if col in df.columns]
-
-    if not cols_factores:
-        raise ValueError("No se encontraron factores en el modelo que correspondan a columnas en el DataFrame.")
-        
-    # --- CREACIÓN DE LA VARIABLE DE AGRUPACIÓN COMBINADA ---
-    if len(cols_factores) > 1:
-        df['Grupo_Comb'] = df[cols_factores].astype(str).agg(' & '.join, axis=1)
-        nombre_factor_eje = f"Combinación: {' & '.join(cols_factores)}"
-    else:
-        df['Grupo_Comb'] = df[cols_factores[0]].astype(str)
-        nombre_factor_eje = cols_factores[0]
-        
-    print(f"Diagnóstico automático para: {col_response}")
-    print(f"Factores detectados: {cols_factores}")
-    print(f"Agrupación por: {nombre_factor_eje}")
-    print("-" * 60)
-
-    # Recuperamos los residuos para el resto del diagnóstico
-    residuos = modelo.resid
-    valores_ajustados = modelo.fittedvalues
-
-    # Creamos gráficos de diagnóstico
-    fig, axes = plt.subplots(2, 2, figsize=figsize)
-
-    # 1. Residuos vs Ajustados
-    sns.scatterplot(x=valores_ajustados, y=residuos, ax=axes[0, 0], hue=df['Grupo_Comb'], legend=False)
-    axes[0, 0].axhline(0, color='red', linestyle='--')
-    axes[0, 0].set_title('Residuos vs Valores Ajustados')
-    axes[0, 0].set_xlabel('Valores Ajustados')
-    axes[0, 0].set_ylabel('Residuos')
-
-    # 2. Q-Q plot
-    sm.qqplot(residuos, line='s', ax=axes[0, 1])
-    axes[0, 1].set_title('Gráfico Q-Q Normal')
-
-    # 3. Boxplot por Grupo
-    sns.boxplot(data=df, x='Grupo_Comb', y=residuos, ax=axes[1, 0])
-    axes[1, 0].axhline(0, color='red', linestyle='--')
-    axes[1, 0].set_title('Residuos por Grupo')
-    axes[1, 0].set_xlabel(nombre_factor_eje)
-    axes[1, 0].set_ylabel('Residuos')
-    axes[1, 0].tick_params(axis='x', rotation=45)
-
-    # 4. Histograma de residuos
-    sns.histplot(residuos, kde=True, ax=axes[1, 1])
-    axes[1, 1].set_title('Distribución de Residuos')
-    axes[1, 1].set_xlabel('Residuos')
-
-    plt.tight_layout()
-    plt.show()
-
-    # Tests de hipótesis básicos
-    shapiro_p = stats.shapiro(residuos)[1]
-    print(f"Test de Shapiro-Wilk (Normalidad): p-valor = {shapiro_p:.4f}")
-    
-    grupos = [df[df['Grupo_Comb'] == g][col_response].values for g in df['Grupo_Comb'].unique()]
-    if len(grupos) > 1:
-        levene_p = stats.levene(*grupos)[1]
-        print(f"Test de Levene (Homocedasticidad): p-valor = {levene_p:.4f}")
-
 def ancova_selection(mod, metrica, datos):
 
     """
@@ -937,20 +832,16 @@ def prediccion_anova(modelo, func=None, figsize=None):
     Muestra la distribución de las observaciones por grupo en un único lienzo.
     - Si func es None: Muestra 1 solo gráfico con la escala del modelo.
     - Si func no es None: Muestra 2 gráficos lado a lado (1 fila, 2 columnas).
-      A la izquierda la escala del modelo, a la derecha la escala original.
     """
     import pandas as pd
     import numpy as np
     import matplotlib.pyplot as plt
+    import matplotlib.ticker as ticker
     import seaborn as sns
-    import sys
 
-    # Obtenemos los datos originales del modelo
     df = modelo.model.data.frame.copy()
-    
-    # Identificamos la variable respuesta (target)
     target = modelo.model.endog_names
-    
+
     # Detectamos los factores explicativos del modelo
     try:
         factores = list(modelo.model.data.design_info.term_names)
@@ -970,105 +861,58 @@ def prediccion_anova(modelo, func=None, figsize=None):
         print("No se detectaron factores en el modelo.")
         return
 
-    # Creamos una columna de agrupación única si hay múltiples factores
     if len(factores) > 1:
         df['Grupo_Combinado'] = df[factores].astype(str).agg(' & '.join, axis=1)
         eje_x = 'Grupo_Combinado'
     else:
         eje_x = factores[0]
 
-    # Preparamos los datos según la transformación
     df['escala_modelo'] = df[target]
-    
-    tiene_transformacion = func is not null and func is not None
-    
+    tiene_transformacion = func is not None
+
     if tiene_transformacion:
         if func == 'log':
             df['escala_original'] = np.exp(df[target]) - 1
-            titulo_original = "Escala Original (Inversa de Logaritmo)"
-        elif func == 'inv_sqrt':
+        elif func == 'inv_sqrt' or func == '1/sqrt':
             df['escala_original'] = 1 / (df[target]**2)
-            titulo_original = "Escala Original (Inversa de 1/sqrt)"
         else:
             df['escala_original'] = df[target]
-            titulo_original = f"Escala Original ({target})"
 
-    # Determinamos la estructura de los subplots
     if tiene_transformacion:
-        default_figsize = (14, 6) if figsize is None else figsize
+        default_figsize = (12, 5) if figsize is None else figsize
         fig, axes = plt.subplots(1, 2, figsize=default_figsize)
         ax_list = axes
     else:
-        default_figsize = (8, 6) if figsize is None else figsize
+        default_figsize = (7, 5) if figsize is None else figsize
         fig, ax = plt.subplots(figsize=default_figsize)
         ax_list = [ax]
 
-    # 1. Graficar escala del modelo (Siempre se muestra a la izquierda o como gráfico único)
+    # Primer gráfico: Escala del modelo
     ax_modelo = ax_list[0]
-    sns.boxplot(
-        data=df, 
-        x=eje_x, 
-        y='escala_modelo', 
-        ax=ax_modelo, 
-        palette='Pastel1', 
-        hue=eje_x,
-        legend=False,
-        showfliers=False
-    )
-    sns.stripplot(
-        data=df, 
-        x=eje_x, 
-        y='escala_modelo', 
-        ax=ax_modelo, 
-        color='black', 
-        alpha=0.6, 
-        size=6, 
-        jitter=0.2
-    )
-    ax_modelo.set_title(f'Escala del Modelo ({target})', fontsize=12, pad=10)
-    ax_modelo.set_xlabel('Grupos / Factores', fontsize=10)
-    ax_modelo.set_ylabel(target, fontsize=10)
+    sns.boxplot(data=df, x=eje_x, y='escala_modelo', ax=ax_modelo, color='skyblue', showfliers=True)
+    ax_modelo.set_title('Predicción del target', fontsize=11)
+    ax_modelo.set_xlabel('Grupos')
+    ax_modelo.set_ylabel(target)
+
+    # Evitamos la advertencia asignando primero un localizador fijo
+    ax_modelo.xaxis.set_major_locator(ticker.FixedLocator(range(len(df[eje_x].unique()))))
     ax_modelo.set_xticklabels(ax_modelo.get_xticklabels(), rotation=45, ha='right')
     ax_modelo.grid(True, linestyle='--', alpha=0.5, axis='y')
 
-    # 2. Graficar escala original si corresponde (Gráfico de la derecha)
+    # Segundo gráfico: Escala original (si aplica)
     if tiene_transformacion:
         ax_original = ax_list[1]
-        sns.boxplot(
-            data=df, 
-            x=eje_x, 
-            y='escala_original', 
-            ax=ax_original, 
-            palette='Pastel2', 
-            hue=eje_x,
-            legend=False,
-            showfliers=False
-        )
-        sns.stripplot(
-            data=df, 
-            x=eje_x, 
-            y='escala_original', 
-            ax=ax_original, 
-            color='black', 
-            alpha=0.6, 
-            size=6, 
-            jitter=0.2
-        )
-        ax_original.set_title(titulo_original, fontsize=12, pad=10)
-        ax_original.set_xlabel('Grupos / Factores', fontsize=10)
-        ax_original.set_ylabel('Valor Escala Original', fontsize=10)
+        sns.boxplot(data=df, x=eje_x, y='escala_original', ax=ax_original, color='skyblue', showfliers=True)
+        ax_original.set_title('Predicción del target transformado', fontsize=11)
+        ax_original.set_xlabel('Grupos')
+        ax_original.set_ylabel('Valor Escala Original')
+
+        ax_original.xaxis.set_major_locator(ticker.FixedLocator(range(len(df[eje_x].unique()))))
         ax_original.set_xticklabels(ax_original.get_xticklabels(), rotation=45, ha='right')
         ax_original.grid(True, linestyle='--', alpha=0.5, axis='y')
-        
-        fig.suptitle('Análisis de Predicciones por Grupo', fontsize=14, y=1.02)
-    else:
-        ax_modelo.set_title(f'Distribución de observaciones por Grupo\nEscala del Modelo ({target})', fontsize=13, pad=15)
 
     plt.tight_layout()
     plt.show()
-
-
-
 
 
 def estandarizar(df, lista_variables):
