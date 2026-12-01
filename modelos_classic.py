@@ -827,6 +827,142 @@ def ancova_selection(mod, metrica, datos):
 
     return mod[pos]
 
+def diagnostico_anova(modelo, figsize=(10, 8)):
+    import numpy as np
+    import pandas as pd
+    import matplotlib.pyplot as plt
+    import seaborn as sns
+    import statsmodels.api as sm
+    import scipy.stats as stats
+    # 1. Obtención de datos básicos
+    df = modelo.model.data.frame.copy()
+    target = modelo.model.endog_names
+
+    # Detectar el factor o variables categóricas explicativas
+    try:
+        factores = list(modelo.model.data.design_info.term_names)
+        if 'Intercept' in factores:
+            factores.remove('Intercept')
+    except AttributeError:
+        exog_names = modelo.model.exog_names
+        factores = []
+        for name in exog_names:
+            if name == 'Intercept':
+                continue
+            base_name = name.split('[')[0]
+            if base_name not in factores:
+                factores.append(base_name)
+
+    if not factores:
+        print("No se detectaron factores en el modelo.")
+        return
+
+    # Si hay múltiples factores, creamos una columna combinada para agrupar
+    if len(factores) > 1:
+        df['Grupo_Combinado'] = df[factores].astype(str).agg(' & '.join, axis=1)
+        grupo_col = 'Grupo_Combinado'
+    else:
+        grupo_col = factores[0]
+
+    residuos = modelo.resid
+    # Residuos estandarizados estables
+    influence = modelo.get_influence()
+    residuos_est = influence.resid_studentized_internal
+
+    # 2. Creación del grid de gráficos (2x2)
+    fig, axes = plt.subplots(2, 2, figsize=figsize)
+
+    # Gráfico 1: Homogeneidad de varianza
+    sns.boxplot(data=df, x=grupo_col, y=residuos_est, ax=axes[0, 0], color='skyblue')
+    axes[0, 0].set_title("Gráfico de homogeneidad", fontsize=10)
+    axes[0, 0].set_xlabel(grupo_col)
+    axes[0, 0].set_ylabel("Residuos Estandarizados")
+    axes[0, 0].axhline(0, color='red', linestyle='--', alpha=0.7)
+    
+    # Solución al UserWarning: se configuran primero las posiciones fijas de los ticks
+    ticks = np.arange(len(df[grupo_col].unique()))
+    axes[0, 0].set_xticks(ticks)
+    axes[0, 0].set_xticklabels(axes[0, 0].get_xticklabels(), rotation=30, ha='right')
+
+    # Gráfico 2: QQ-plot
+    sm.qqplot(residuos_est, line='45', fit=True, ax=axes[0, 1])
+    axes[0, 1].set_title("Normalidad", fontsize=10)
+    axes[0, 1].set_xlabel("Cuantiles Teóricos")
+    axes[0, 1].set_ylabel("Cuantiles de los Residuos")
+
+    # Gráfico 3: Distancias de Cook
+    cooks_d = influence.cooks_distance[0]
+    axes[1, 0].stem(np.arange(len(cooks_d)), cooks_d, markerfmt=",")
+    axes[1, 0].axhline(y=1.0, color='red', linestyle='--', label='Umbral = 1')
+    axes[1, 0].set_title("Puntos influyentes", fontsize=10)
+    axes[1, 0].set_xlabel("Índice de la Observación")
+    axes[1, 0].set_ylabel("Distancia de Cook")
+    axes[1, 0].legend()
+
+    # Gráfico 4: Histograma con curva normal superpuesta
+    sns.histplot(residuos_est, kde=False, stat="density", ax=axes[1, 1], color='skyblue', edgecolor='black')
+    # Curva normal teórica teórica N(0, 1)
+    x_range = np.linspace(residuos_est.min() - 1, residuos_est.max() + 1, 100)
+    axes[1, 1].plot(x_range, stats.norm.pdf(x_range, 0, 1), color='red', linewidth=2, label='Normal teórica')
+    axes[1, 1].set_title("Distribucion de residuos", fontsize=10)
+    axes[1, 1].set_xlabel("Residuos Estandarizados")
+    axes[1, 1].set_ylabel("Densidad")
+    axes[1, 1].legend()
+
+    plt.tight_layout()
+    plt.show()
+
+    # 3. Pruebas de hipótesis estadísticas y armado de la Tabla final
+    tabla_res = []
+
+    # Agrupamos los datos por los niveles del factor explicativo
+    grupos_data = [group[target].values for name, group in df.groupby(grupo_col)]
+
+    # A. Test de Homocedasticidad (Levene)
+    try:
+        stat_levene, p_levene = stats.levene(*grupos_data)
+        conclusion_levene = "Homocedasticidad (H0)" if p_levene >= 0.05 else "Varianzas Diferentes (H1)"
+        tabla_res.append({
+            "Test": "Levene (Homocedasticidad)",
+            "Ámbito": "Global (Entre combinaciones)",
+            "P-Valor": round(p_levene, 4),
+            "Conclusión": conclusion_levene
+        })
+    except Exception as e:
+        tabla_res.append({
+            "Test": "Levene (Homocedasticidad)",
+            "Ámbito": "Global (Entre combinaciones)",
+            "P-Valor": np.nan,
+            "Conclusión": f"Error en el cálculo: {str(e)}"
+        })
+
+    # B. Test de Normalidad (Shapiro-Wilk) por nivel/grupo
+    for name, group in df.groupby(grupo_col):
+        valores_grupo = group[target].values
+        if len(valores_grupo) >= 3:
+            stat_shapiro, p_shapiro = stats.shapiro(valores_grupo)
+            conclusion_shapiro = "Normal (H0)" if p_shapiro >= 0.05 else "No Normal (H1)"
+            tabla_res.append({
+                "Test": "Shapiro-Wilk (Normalidad)",
+                "Ámbito": f"Grupo: {name}",
+                "P-Valor": round(p_shapiro, 4),
+                "Conclusión": conclusion_shapiro
+            })
+        else:
+            tabla_res.append({
+                "Test": "Shapiro-Wilk (Normalidad)",
+                "Ámbito": f"Grupo: {name}",
+                "P-Valor": np.nan,
+                "Conclusión": "Insuficientes muestras (n < 3)"
+            })
+
+    df_resultados = pd.DataFrame(tabla_res)
+    display(df_resultados)
+
+
+
+
+
 def prediccion_anova(modelo, func=None, figsize=None):
     """
     Muestra la distribución de las observaciones por grupo en un único lienzo.
