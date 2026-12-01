@@ -933,12 +933,23 @@ def ancova_selection(mod, metrica, datos):
     return mod[pos]
 
 def prediccion_anova(modelo, func=None, figsize=(10, 6)):
+    """
+    Modificación de la función de predicción para modelos ANOVA.
+    Muestra un diagrama de cajas (boxplot) y los puntos (stripplot) para cada grupo.
+    Si func=None, representa los datos directamente en la escala del modelo (ej. transformada).
+    """
     import pandas as pd
     import numpy as np
     import matplotlib.pyplot as plt
     import seaborn as sns
 
+    # Obtenemos los datos originales del modelo
     df = modelo.model.data.frame.copy()
+    
+    # Identificamos la variable respuesta (target)
+    target = modelo.model.endog_names
+    
+    # Detectamos los factores explicativos del modelo
     try:
         factores = list(modelo.model.data.design_info.term_names)
         if 'Intercept' in factores:
@@ -953,26 +964,61 @@ def prediccion_anova(modelo, func=None, figsize=(10, 6)):
             if base_name not in factores:
                 factores.append(base_name)
 
-    target = modelo.model.endog_names
+    if not factores:
+        print("No se detectaron factores en el modelo.")
+        return
 
-    if len(factores) >= 1:
-        factor_principal = factores[0]
-        df['fitted'] = modelo.fittedvalues
-        if func == 'log':
-            df['pred_back'] = np.exp(df['fitted']) - 1
-        elif func == 'inv_sqrt':
-            df['pred_back'] = 1 / (df['fitted']**2)
-        else:
-            df['pred_back'] = df['fitted']
-
-        fig, ax = plt.subplots(figsize=figsize)
-        sns.pointplot(data=df, x=factor_principal, y='pred_back', errorbar=None, markers='D', linestyles='--', ax=ax)
-        sns.stripplot(data=df, x=factor_principal, y=target.replace('lcount', 'count').replace('tr_tiempo', 'tiempo'), alpha=0.5, jitter=0.2, ax=ax)
-        ax.set_title('Valores predichos (escala original) por nivel')
-        ax.set_ylabel('Escala Original')
-        plt.show()
+    # Creamos una columna de agrupación única si hay múltiples factores
+    if len(factores) > 1:
+        df['Grupo_Combinado'] = df[factores].astype(str).agg(' & '.join, axis=1)
+        eje_x = 'Grupo_Combinado'
     else:
-        print("No se encontraron factores para graficar.")
+        eje_x = factores[0]
+
+    # Aplicamos la transformación inversa si se solicita
+    if func == 'log':
+        df['valor_grafico'] = np.exp(df[target]) - 1
+        titulo_escala = "Escala Original (Inversa de Logaritmo)"
+    elif func == 'inv_sqrt':
+        df['valor_grafico'] = 1 / (df[target]**2)
+        titulo_escala = "Escala Original (Inversa de 1/sqrt)"
+    else:
+        # Si no se especifica transformación inversa, se grafica en la escala del modelo (transformada)
+        df['valor_grafico'] = df[target]
+        titulo_escala = f"Escala del Modelo ({target})"
+
+    # Generamos la visualización
+    fig, ax = plt.subplots(figsize=figsize)
+    
+    # Diagrama de cajas por grupo
+    sns.boxplot(
+        data=df, 
+        x=eje_x, 
+        y='valor_grafico', 
+        ax=ax, 
+        palette='Pastel1', 
+        showfliers=False
+    )
+    
+    # Diagrama de puntos superpuesto para ver la distribución real de los datos
+    sns.stripplot(
+        data=df, 
+        x=eje_x, 
+        y='valor_grafico', 
+        ax=ax, 
+        color='black', 
+        alpha=0.6, 
+        size=6, 
+        jitter=0.2
+    )
+
+    ax.set_title(f'Distribución de observaciones por Grupo\n({titulo_escala})', fontsize=14, pad=15)
+    ax.set_xlabel('Grupos / Factores', fontsize=12)
+    ax.set_ylabel(target if func is None else 'Valor Escala Original', fontsize=12)
+    plt.xticks(rotation=45, ha='right')
+    plt.grid(True, linestyle='--', alpha=0.5, axis='y')
+    plt.tight_layout()
+    plt.show()
 
 
 
