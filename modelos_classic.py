@@ -963,93 +963,158 @@ def diagnostico_anova(modelo, figsize=(10, 8)):
 
 
 
-def prediccion_anova(modelo, func=None, figsize=None):
+def prediccion_anova(modelo, func=None, figsize=(13, 5.5)):
     """
-    Muestra la distribución de las observaciones por grupo en un único lienzo.
-    - Si func es None: Muestra 1 solo gráfico con la escala del modelo.
-    - Si func no es None: Muestra 2 gráficos lado a lado (1 fila, 2 columnas).
+    Calcula las predicciones de un modelo ANOVA y representa gráficamente los valores estimados
+    con sus intervalos de confianza (95%) siguiendo un estilo de puntos y barras de error.
+
+    Parámetros:
+    - modelo: Modelo statsmodels ajustado.
+    - func: String que indica la transformación inversa a aplicar ('log', 'inverse', 'raiz', 'raiz_inverse').
+    - figsize: Tamaño de la figura.
     """
-    import pandas as pd
+    import re
     import numpy as np
+    import pandas as pd
     import matplotlib.pyplot as plt
-    import matplotlib.ticker as ticker
     import seaborn as sns
 
-    df = modelo.model.data.frame.copy()
+    # 1. Obtener datos y extraer los nombres limpios de los factores explicativos
+    df_orig = modelo.model.data.frame.copy()
     target = modelo.model.endog_names
 
-    # Detectamos los factores explicativos del modelo
     try:
-        factores = list(modelo.model.data.design_info.term_names)
-        if 'Intercept' in factores:
-            factores.remove('Intercept')
+        terminos = list(modelo.model.data.design_info.term_names)
     except AttributeError:
-        exog_names = modelo.model.exog_names
-        factores = []
-        for name in exog_names:
-            if name == 'Intercept':
-                continue
-            base_name = name.split('[')[0]
-            if base_name not in factores:
-                factores.append(base_name)
+        terminos = [name for name in modelo.model.exog_names if name != 'Intercept']
+
+    factores = []
+    for term in terminos:
+        if term == 'Intercept':
+            continue
+        for p in term.split(':'):
+            p_clean = re.sub(r"\[.*?\].*", "", p)
+            match = re.search(r"C\((.*?)\)", p_clean)
+            var_name = match.group(1) if match else p_clean
+            if var_name in df_orig.columns and var_name not in factores:
+                factores.append(var_name)
 
     if not factores:
-        print("No se detectaron factores en el modelo.")
+        print("No se detectaron factores explicativos en el modelo.")
         return
 
-    if len(factores) > 1:
-        df['Grupo_Combinado'] = df[factores].astype(str).agg(' & '.join, axis=1)
-        eje_x = 'Grupo_Combinado'
+    # 2. Calcular predicciones e intervalos de confianza (95%) desde el modelo
+    pred_summary = modelo.get_prediction().summary_frame(alpha=0.05)
+    df_pred = df_orig[factores].copy()
+    df_pred['media_mod'] = pred_summary['mean']
+    df_pred['ci_low_mod'] = pred_summary['mean_ci_lower']
+    df_pred['ci_high_mod'] = pred_summary['mean_ci_upper']
+
+    # Agrupar por combinaciones únicas de factores (elimina duplicados por réplica)
+    df_resumen_plot = df_pred.drop_duplicates(subset=factores).sort_values(by=factores).reset_index(drop=True)
+
+    # 3. Aplicar la función de contratransformación a la media y a los límites del IC
+    def aplicar_inversa(val):
+        if func == "log":
+            return np.exp(val)
+        elif func == "inverse":
+            return 1.0 / val
+        elif func == "raiz":
+            return val ** 2
+        elif func == "raiz_inverse":
+            return 1.0 / (val ** 2)
+        return val
+
+    if func is not None:
+        df_resumen_plot['media_orig'] = aplicar_inversa(df_resumen_plot['media_mod'])
+        c1 = aplicar_inversa(df_resumen_plot['ci_low_mod'])
+        c2 = aplicar_inversa(df_resumen_plot['ci_high_mod'])
+        # Aseguramos que low <= media <= high (necesario para funciones decrecientes como 'inverse')
+        df_resumen_plot['ci_low_orig'] = np.minimum(c1, c2)
+        df_resumen_plot['ci_high_orig'] = np.maximum(c1, c2)
+        titulo_derecha = f"Predicción ({func.capitalize()})"
     else:
-        eje_x = factores[0]
+        df_resumen_plot['media_orig'] = df_resumen_plot['media_mod']
+        df_resumen_plot['ci_low_orig'] = df_resumen_plot['ci_low_mod']
+        df_resumen_plot['ci_high_orig'] = df_resumen_plot['ci_high_mod']
+        titulo_derecha = "Predicción (Escala Modelo)"
 
-    df['escala_modelo'] = df[target]
-    tiene_transformacion = func is not None
+    # 4. Mostrar tabla resumen de predicciones promedio por grupo
+    print("--- TABLA DE PREDICCIONES POR NIVEL (ESCALA ORIGINAL Y/O TRANSFORMADA) ---")
+    if func is not None:
+        tabla_mostrar = df_resumen_plot[factores + ['media_orig', 'ci_low_orig', 'ci_high_orig', 'media_mod']].copy()
+        tabla_mostrar.columns = factores + [
+            'Media Predicha (Original)', 'IC 95% Inf (Original)', 'IC 95% Sup (Original)', 'Media Predicha (Modelo)'
+        ]
+    else:
+        tabla_mostrar = df_resumen_plot[factores + ['media_orig', 'ci_low_orig', 'ci_high_orig']].copy()
+        tabla_mostrar.columns = factores + [
+            'Media Predicha', 'IC 95% Inf', 'IC 95% Sup'
+        ]
+    display(tabla_mostrar)
 
-    if tiene_transformacion:
-        if func == 'log':
-            df['escala_original'] = np.exp(df[target]) - 1
-        elif func == 'inv_sqrt' or func == '1/sqrt':
-            df['escala_original'] = 1 / (df[target]**2)
+    # 5. Función auxiliar para dibujar cada panel con el estilo punto + barras de error
+    def dibujar_panel(ax, col_y, col_low, col_high, titulo):
+        colores = sns.color_palette("tab10")
+        x_factor = factores[0]
+        x_niveles = list(df_resumen_plot[x_factor].unique())
+        x_pos_map = {nivel: idx for idx, nivel in enumerate(x_niveles)}
+
+        if len(factores) == 1:
+            for idx, nivel in enumerate(x_niveles):
+                fila = df_resumen_plot[df_resumen_plot[x_factor] == nivel].iloc[0]
+                y_val = fila[col_y]
+                yerr_low = y_val - fila[col_low]
+                yerr_high = fila[col_high] - y_val
+                ax.errorbar(
+                    idx, y_val, yerr=[[yerr_low], [yerr_high]],
+                    fmt='o', markersize=8, capsize=5, capthick=1.8, elinewidth=1.8,
+                    color=colores[idx % len(colores)]
+                )
         else:
-            df['escala_original'] = df[target]
+            hue_factor = factores[1]
+            # Si hay más de 2 factores, combinamos del 2º en adelante para la leyenda
+            if len(factores) > 2:
+                df_resumen_plot['_hue_comb'] = df_resumen_plot[factores[1:]].astype(str).agg(' & '.join, axis=1)
+                hue_factor = '_hue_comb'
+                hue_title = ' & '.join(factores[1:])
+            else:
+                hue_title = factores[1]
 
-    if tiene_transformacion:
-        default_figsize = (12, 5) if figsize is None else figsize
-        fig, axes = plt.subplots(1, 2, figsize=default_figsize)
-        ax_list = axes
+            hue_niveles = list(df_resumen_plot[hue_factor].unique())
+            for h_idx, h_nivel in enumerate(hue_niveles):
+                sub = df_resumen_plot[df_resumen_plot[hue_factor] == h_nivel]
+                x_coords = [x_pos_map[val] for val in sub[x_factor]]
+                y_vals = sub[col_y].values
+                yerr_low = y_vals - sub[col_low].values
+                yerr_high = sub[col_high].values - y_vals
+
+                ax.errorbar(
+                    x_coords, y_vals, yerr=[yerr_low, yerr_high],
+                    fmt='o', markersize=8, capsize=5, capthick=1.8, elinewidth=1.8,
+                    color=colores[h_idx % len(colores)], label=str(h_nivel)
+                )
+            ax.legend(title=hue_title, frameon=True, facecolor='white', framealpha=0.9)
+
+        ax.set_xticks(range(len(x_niveles)))
+        ax.set_xticklabels([str(n) for n in x_niveles])
+        ax.set_xlabel(x_factor)
+        ax.set_ylabel("Respuesta")
+        ax.set_title(titulo, fontsize=12)
+        ax.grid(True, linestyle='-', alpha=0.35)
+        ax.set_axisbelow(True)
+
+    # 6. Representación gráfica
+    if func is not None:
+        fig, axes = plt.subplots(nrows=1, ncols=2, figsize=figsize)
+        dibujar_panel(axes[0], 'media_mod', 'ci_low_mod', 'ci_high_mod', "Predicción (Escala Modelo)")
+        dibujar_panel(axes[1], 'media_orig', 'ci_low_orig', 'ci_high_orig', titulo_derecha)
     else:
-        default_figsize = (7, 5) if figsize is None else figsize
-        fig, ax = plt.subplots(figsize=default_figsize)
-        ax_list = [ax]
-
-    # Primer gráfico: Escala del modelo
-    ax_modelo = ax_list[0]
-    sns.boxplot(data=df, x=eje_x, y='escala_modelo', ax=ax_modelo, color='skyblue', showfliers=True)
-    ax_modelo.set_title('Predicción del target', fontsize=11)
-    ax_modelo.set_xlabel('Grupos')
-    ax_modelo.set_ylabel(target)
-
-    # Evitamos la advertencia asignando primero un localizador fijo
-    ax_modelo.xaxis.set_major_locator(ticker.FixedLocator(range(len(df[eje_x].unique()))))
-    ax_modelo.set_xticklabels(ax_modelo.get_xticklabels(), rotation=45, ha='right')
-    ax_modelo.grid(True, linestyle='--', alpha=0.5, axis='y')
-
-    # Segundo gráfico: Escala original (si aplica)
-    if tiene_transformacion:
-        ax_original = ax_list[1]
-        sns.boxplot(data=df, x=eje_x, y='escala_original', ax=ax_original, color='skyblue', showfliers=True)
-        ax_original.set_title('Predicción del target transformado', fontsize=11)
-        ax_original.set_xlabel('Grupos')
-        ax_original.set_ylabel('Valor Escala Original')
-
-        ax_original.xaxis.set_major_locator(ticker.FixedLocator(range(len(df[eje_x].unique()))))
-        ax_original.set_xticklabels(ax_original.get_xticklabels(), rotation=45, ha='right')
-        ax_original.grid(True, linestyle='--', alpha=0.5, axis='y')
+        fig, ax = plt.subplots(nrows=1, ncols=1, figsize=figsize)
+        dibujar_panel(ax, 'media_orig', 'ci_low_orig', 'ci_high_orig', "Predicción (Escala Modelo)")
 
     plt.tight_layout()
     plt.show()
-
 
 def estandarizar(df, lista_variables):
   """
