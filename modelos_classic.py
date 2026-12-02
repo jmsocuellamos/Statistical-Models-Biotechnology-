@@ -1641,4 +1641,54 @@ def evaluacion_logistica(modelo, categorias_lista, categoria_uno):
     plt.show()
 
 
+# Función para conseguir el listado con todos los modelos alternativos posibles
+def potencia(vars):
+    """Calcula y devuelve todas las combinaciones de variables en
+     una lista c (univariantes, bivariantes, trivariantes, ...).
+    """
+    import statsmodels.api as sm
+    # Evaluación
+    from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay
+    from sklearn.metrics import accuracy_score, classification_report
+    
+    if len(vars) == 0:
+        return [[]]
+    r = potencia(vars[:-1])
+    return r + [s + [vars[-1]] for s in r]
+
+def selection_mnlogitm(y, X, vars, metrica):
+
+    """
+    Evalúa la métrica considerada para un conjunto de modelos.
+
+    Parameters
+    ----------
+    y: vector de respuestas
+    X: matriz de diseño saturada
+    vars: selección de la matriz de diseño
+    metrica: str
+        Métrica utilizada para seleccionar el modelo. Debe ser una de las
+        siguientes opciones: 'aic', 'bic_deviance'.
+
+    Returns
+    -------
+    modelo: list
+        modelo con el mejor valor de la métrica.
+    """
+    import statsmodels.api as sm
+    # Evaluación
+    from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay
+    from sklearn.metrics import accuracy_score, classification_report
+    
+    valores = []
+
+    for i in range(len(vars)):
+        constante = ['const']
+        vars_modelo = constante + vars[i]
+        ajuste = sm.MNLogit(y, X[vars_modelo]).fit(method='lbfgs',maxiter=500)
+        valores.append(round(getattr(ajuste, metrica),4))
+        pos = valores.index(min(valores))
+    return constante + vars[pos]
+
+
     
